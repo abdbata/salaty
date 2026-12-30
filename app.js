@@ -1,0 +1,446 @@
+import { newId, num, round, stock, preview, maxSets } from './store.js';
+import * as db from './sync.js';
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const view = $('#view');
+const dlg = $('#dlg');
+const KINDS = { fabric: 'الأقمشة', trim: 'الكلف' };
+const UNITS = ['متر', 'ياردة', 'حبة', 'لفة', 'كغم'];
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const color = (c) => (/^#[0-9a-f]{6}$/i.test(c) ? c : '#d9a5a0');
+const n = (v) => `<bdi class="n">${round(v)}</bdi>`;
+const byName = (a, b) => a.name.localeCompare(b.name, 'ar');
+const items = () => Object.values(db.state.items).sort((a, b) => (a.kind === b.kind ? byName(a, b) : a.kind === 'fabric' ? -1 : 1));
+const models = () => Object.values(db.state.models).sort(byName);
+const itemName = (id) => db.state.items[id]?.name ?? 'مادة محذوفة';
+const swatch = (i) => `<span class="swatch ${i?.kind === 'trim' ? 'lace' : ''}" style="--c:${color(i?.color)}"></span>`;
+const isLow = (i, qty) => qty <= 0 || qty <= (i.min || 0);
+
+let use = { model: null, count: 1, lines: [] };
+let submit = null; // handler of the open dialog's form
+
+/* ---------- screens ---------- */
+
+function stockView() {
+  const all = items();
+  if (!all.length)
+    return `<section class="blank"><h2>ابدأ بأول قماش</h2>
+      <p>سجّل كل قماش وكلفة مع الكمية الموجودة عندك الآن. بعدها أضف موديل وحدّد كم يحتاج، والباقي ينحسب لحاله.</p>
+      <button class="primary" data-act="item" data-kind="fabric">أضف قماش</button>
+      <button data-act="item" data-kind="trim">أضف كلفة</button></section>`;
+  const totals = stock(db.state);
+  const low = all.filter((i) => isLow(i, totals[i.id] || 0));
+  return (
+    (low.length ? `<p class="alert">قارب على النفاد: ${low.map((i) => esc(i.name)).join('، ')}</p>` : '') +
+    Object.entries(KINDS)
+      .map(([kind, title]) => {
+        const list = all.filter((i) => i.kind === kind);
+        return `<section><div class="head"><h2>${title}</h2>
+          <button data-act="item" data-kind="${kind}">${kind === 'fabric' ? 'أضف قماش' : 'أضف كلفة'}</button></div>
+          ${list.length ? '' : '<p class="muted">لا يوجد شيء هنا بعد.</p>'}
+          <ul class="list">${list
+            .map((i) => {
+              const q = totals[i.id] || 0;
+              return `<li><button class="row" data-act="open" data-id="${esc(i.id)}">${swatch(i)}
+                <span class="grow">${esc(i.name)}</span>
+                <span class="qty ${isLow(i, q) ? 'low' : ''}">${n(q)} <small>${esc(i.unit)}</small></span></button></li>`;
+            })
+            .join('')}</ul></section>`;
+      })
+      .join('')
+  );
+}
+
+function modelsView() {
+  const list = models();
+  if (!items().length)
+    return `<section class="blank"><h2>أضف المواد أولاً</h2><p>الموديل يتكوّن من أقمشة وكلف، فسجّلها في المخزون قبل ما تضيف موديل.</p>
+      <a class="btn primary" href="#stock">افتح المخزون</a></section>`;
+  if (!list.length)
+    return `<section class="blank"><h2>أضف أول موديل</h2><p>اكتب كم متر قماش وكم كلفة يحتاج الطقم الواحد.</p>
+      <button class="primary" data-act="model">أضف موديل</button></section>`;
+  const totals = stock(db.state);
+  return `<section><div class="head"><h2>الموديلات</h2><button data-act="model">أضف موديل</button></div>
+    <ul class="list">${list
+      .map((m) => {
+        const { max, limit } = maxSets(totals, m.lines);
+        return `<li><button class="row" data-act="model" data-id="${esc(m.id)}">
+          <span class="grow">${esc(m.name)}<small class="muted block">${m.lines
+            .map((l) => `${esc(itemName(l.item))} ${n(l.qty)}`)
+            .join('، ')}</small></span>
+          <span class="qty ${max ? '' : 'low'}">${n(max)} <small>طقم</small>
+          ${limit ? `<small class="muted block">يحدّه ${esc(itemName(limit))}</small>` : ''}</span></button></li>`;
+      })
+      .join('')}</ul></section>`;
+}
+
+function pick(id) {
+  const m = db.state.models[id];
+  use = { model: id, count: 1, lines: m ? m.lines.map((l) => ({ ...l })) : [] };
+}
+
+function useView() {
+  const list = models();
+  if (!list.length)
+    return `<section class="blank"><h2>لا يوجد موديل بعد</h2><p>أضف موديل واحد على الأقل حتى نحسب كم يبقى بعد كل طقم.</p>
+      <a class="btn primary" href="#models">افتح الموديلات</a></section>`;
+  if (!db.state.models[use.model]) pick(list[0].id);
+  return `<section class="use">
+    <h2>كم يبقى بعد الطقم؟</h2>
+    <div class="pair">
+      <label>الموديل<select id="u-model">${list
+        .map((m) => `<option value="${esc(m.id)}" ${m.id === use.model ? 'selected' : ''}>${esc(m.name)}</option>`)
+        .join('')}</select></label>
+      <div class="field"><span id="count-l">عدد الأطقم</span><div class="step">
+        <button data-act="step" data-by="1" aria-label="زيادة">+</button>
+        <input id="u-count" inputmode="numeric" aria-labelledby="count-l" value="${use.count || ''}">
+        <button data-act="step" data-by="-1" aria-label="إنقاص">−</button></div></div>
+    </div>
+    <div id="result"></div>
+    <details><summary>تغيير المواد لهذه المرة فقط</summary>
+      <p class="muted">لو استخدمت لون ثاني أو كمية مختلفة. الموديل نفسه ما يتغيّر.</p>
+      <div class="lines" data-lines="use">${linesHtml(use.lines)}</div></details>
+  </section>`;
+}
+
+function resultHtml() {
+  const totals = stock(db.state);
+  const clean = use.lines.every((l) => db.state.items[l.item] && l.qty > 0);
+  const { rows, ok } = preview(totals, clean ? use.lines : [], use.count);
+  if (!clean) return '<p class="alert">في مادة ناقصة أو كميتها غير صحيحة. صحّحها من «تغيير المواد».</p>';
+  const { max } = maxSets(totals, use.lines);
+  const short = rows.filter((r) => r.after < 0);
+  return `<ul class="cuts">${rows
+    .map((r) => {
+      const i = db.state.items[r.item];
+      const cut = r.before > 0 ? Math.min(100, (r.use / r.before) * 100) : 100;
+      return `<li class="${r.after < 0 ? 'short' : ''}">
+        <div class="cut-top"><strong>${esc(i.name)}</strong>
+          <span>${r.after < 0 ? `ينقصك ${n(-r.after)}` : `يبقى <b>${n(r.after)}</b>`} ${esc(i.unit)}</span></div>
+        <div class="strip ${i.kind === 'trim' ? 'lace' : ''}" style="--c:${color(i.color)};--cut:${cut}%"><i></i></div>
+        <div class="cut-sub"><span>الموجود ${n(r.before)}</span><span>يُستخدم ${n(r.use)}</span></div></li>`;
+    })
+    .join('')}</ul>
+    <p class="muted">${
+      short.length ? 'الكمية ما تكفي. ' : ''
+    }المخزون الحالي يكفي لـ ${n(max)} طقم من هذه المواد.</p>
+    <button class="primary wide" data-act="confirm-use" ${ok ? '' : 'disabled'}>اخصم من المخزون</button>`;
+}
+
+const drawResult = () => $('#result') && ($('#result').innerHTML = resultHtml());
+
+function logView() {
+  const list = db.state.log.slice().sort((a, b) => b.t - a.t).slice(0, 200);
+  if (!list.length)
+    return '<section class="blank"><h2>السجل فاضي</h2><p>كل إضافة وكل طقم تستخدمه يظهر هنا، وتقدر تتراجع عنه.</p></section>';
+  const label = (e) =>
+    e.type === 'use' ? `استخدام ${n(e.count)} طقم: ${esc(e.model)}` : e.type === 'count' ? 'تصحيح جرد' : 'إضافة كمية';
+  return `<section><h2>السجل</h2><ul class="list log">${list
+    .map(
+      (e) => `<li class="${e.undone ? 'undone' : ''}"><div class="row"><span class="grow">${label(e)}
+        <small class="muted block">${Object.entries(e.deltas)
+          .map(([id, d]) => `${esc(itemName(id))} <bdi class="n" dir="ltr">${d > 0 ? '+' : '−'}${Math.abs(d)}</bdi>`)
+          .join('، ')}</small>
+        <small class="muted block">${new Date(e.t).toLocaleString('ar-JO-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' })}</small></span>
+        ${e.undone ? '<small class="muted">تم التراجع</small>' : `<button data-act="undo" data-id="${esc(e.id)}">تراجع</button>`}</div></li>`,
+    )
+    .join('')}</ul></section>`;
+}
+
+/* ---------- material lines (used by the model form and the use screen) ---------- */
+
+function linesHtml(lines) {
+  return (
+    lines
+      .map(
+        (l, k) => `<div class="line" data-k="${k}"><select aria-label="المادة">
+          ${db.state.items[l.item] ? '' : '<option value="">اختر مادة</option>'}
+          ${Object.entries(KINDS)
+            .map(
+              ([kind, title]) =>
+                `<optgroup label="${title}">${items()
+                  .filter((i) => i.kind === kind)
+                  .map((i) => `<option value="${esc(i.id)}" ${i.id === l.item ? 'selected' : ''}>${esc(i.name)} (${esc(i.unit)})</option>`)
+                  .join('')}</optgroup>`,
+            )
+            .join('')}</select>
+        <input inputmode="decimal" aria-label="الكمية للطقم الواحد" placeholder="الكمية" value="${l.qty > 0 ? l.qty : ''}">
+        <button type="button" data-act="line-del" aria-label="حذف المادة">×</button></div>`,
+      )
+      .join('') + '<button type="button" data-act="line-add">أضف مادة</button>'
+  );
+}
+
+const readLines = (box) =>
+  [...box.querySelectorAll('.line')].map((el) => ({ item: $('select', el).value, qty: num($('input', el).value) }));
+
+function changeLines(box, fn) {
+  const lines = readLines(box);
+  fn(lines);
+  box.innerHTML = linesHtml(lines);
+  if (box.dataset.lines === 'use') {
+    use.lines = lines;
+    drawResult();
+  }
+}
+
+/* ---------- dialogs ---------- */
+
+function open(title, body, onSubmit, { save = 'حفظ', danger = '' } = {}) {
+  dlg.innerHTML = `<form method="dialog" novalidate><h2>${title}</h2>${body}<p class="error" role="alert"></p>
+    <div class="actions">${onSubmit ? `<button class="primary" value="save">${save}</button>` : ''}
+    <button type="button" data-act="close">إغلاق</button>${danger}</div></form>`;
+  submit = onSubmit;
+  if (!dlg.open) dlg.showModal();
+}
+
+const fail = (text) => (($('.error', dlg).textContent = text), false);
+const val = (id) => $(`#${id}`, dlg).value.trim();
+
+function itemForm(id, kind) {
+  const i = db.state.items[id] ?? { kind, name: '', color: kind === 'trim' ? '#f3e6dc' : '#d98f97', unit: 'متر', min: 0 };
+  const what = i.kind === 'fabric' ? 'قماش' : 'كلفة';
+  open(
+    id ? `تعديل ${esc(i.name)}` : `${what} جديد${i.kind === 'trim' ? 'ة' : ''}`,
+    `<label>الاسم واللون<input id="f-name" value="${esc(i.name)}" placeholder="${i.kind === 'fabric' ? 'ساتان زهري' : 'دانتيل أبيض عريض'}"></label>
+     <div class="pair"><label>الوحدة<select id="f-unit">${UNITS.map((u) => `<option ${u === i.unit ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
+     <label>لون العرض<input id="f-color" type="color" value="${color(i.color)}"></label></div>
+     <div class="pair">${id ? '' : '<label>الكمية الموجودة الآن<input id="f-qty" inputmode="decimal" placeholder="0"></label>'}
+     <label>نبّهني لما يوصل إلى<input id="f-min" inputmode="decimal" value="${i.min || ''}" placeholder="0"></label></div>`,
+    () => {
+      const name = val('f-name');
+      const min = num(val('f-min') || 0);
+      const qty = id ? 0 : num(val('f-qty') || 0);
+      if (!name) return fail('اكتب الاسم.');
+      if (items().some((x) => x.id !== id && x.name === name)) return fail('الاسم مستخدم لمادة ثانية. اكتب اسم مختلف.');
+      if (Number.isNaN(min) || Number.isNaN(qty)) return fail('اكتب الكمية كرقم، مثل 12.5');
+      const item = { id: id ?? newId(), kind: i.kind, name, unit: val('f-unit'), color: val('f-color'), min };
+      const ops = [{ op: 'item', item }];
+      if (qty) ops.push(entry('in', { [item.id]: qty }));
+      db.commit(...ops);
+      toast('تم الحفظ');
+    },
+    { danger: id ? `<button type="button" class="danger" data-act="del-item" data-id="${esc(id)}">حذف</button>` : '' },
+  );
+}
+
+function openItem(id) {
+  const i = db.state.items[id];
+  if (!i) return;
+  const now = stock(db.state)[id] || 0;
+  open(
+    `${esc(i.name)}`,
+    `<p>الموجود الآن: <b>${n(now)}</b> ${esc(i.unit)}</p>
+     <fieldset><legend>ماذا تريد أن تسجّل؟</legend>
+     <label class="radio"><input type="radio" name="mode" value="in" checked> اشتريت كمية جديدة</label>
+     <label class="radio"><input type="radio" name="mode" value="count"> عدّيت المخزون وأريد تصحيحه</label></fieldset>
+     <label>الكمية (${esc(i.unit)})<input id="f-qty" inputmode="decimal" placeholder="0"></label>
+     <button type="button" data-act="edit-item" data-id="${esc(id)}">تعديل الاسم والوحدة والتنبيه</button>`,
+    () => {
+      const mode = $('[name=mode]:checked', dlg).value;
+      const qty = num(val('f-qty'));
+      if (Number.isNaN(qty) || (mode === 'in' && !qty)) return fail('اكتب الكمية كرقم، مثل 12.5');
+      const delta = mode === 'in' ? qty : round(qty - (stock(db.state)[id] || 0));
+      if (delta) db.commit(entry(mode, { [id]: delta }));
+      toast('تم تحديث الكمية');
+    },
+  );
+}
+
+function modelForm(id) {
+  const m = db.state.models[id] ?? { name: '', lines: [{ item: '', qty: NaN }] };
+  open(
+    id ? 'تعديل الموديل' : 'موديل جديد',
+    `<label>اسم الموديل<input id="f-name" value="${esc(m.name)}" placeholder="طقم ساتان مع دانتيل"></label>
+     <p class="label">المواد للطقم الواحد</p><div class="lines" data-lines="model">${linesHtml(m.lines)}</div>`,
+    () => {
+      const name = val('f-name');
+      const lines = readLines($('.lines', dlg));
+      if (!name) return fail('اكتب اسم الموديل.');
+      if (models().some((x) => x.id !== id && x.name === name)) return fail('الاسم مستخدم لموديل ثاني. اكتب اسم مختلف.');
+      if (!lines.length) return fail('أضف مادة واحدة على الأقل.');
+      if (lines.some((l) => !l.item || !(l.qty > 0))) return fail('اختر المادة واكتب كميتها في كل سطر.');
+      const model = { id: id ?? newId(), name, lines };
+      db.commit({ op: 'model', model });
+      if (use.model === model.id) pick(model.id);
+      render();
+      toast('تم الحفظ');
+    },
+    { danger: id ? `<button type="button" class="danger" data-act="del-model" data-id="${esc(id)}">حذف</button>` : '' },
+  );
+}
+
+function settings() {
+  if (db.hasToken())
+    return open(
+      'المزامنة',
+      `<p>${STATUS[db.status][1]}</p><p class="muted">نفس البيانات تظهر على كل جهاز فيه المفتاح.</p>`,
+      null,
+      { danger: '<button type="button" data-act="sync-now">زامن الآن</button><button type="button" class="danger" data-act="disconnect">افصل هذا الجهاز</button>' },
+    );
+  open(
+    'اربط أجهزتك',
+    `<p>البيانات الآن محفوظة على هذا الجهاز فقط. لتظهر على الموبايل والكمبيوتر معاً، أدخل مفتاح GitHub مرة واحدة على كل جهاز.</p>
+     <ol><li>افتح <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">صفحة المفاتيح في GitHub</a>.</li>
+     <li>في Repository access اختر Only select repositories ثم <bdi>salaty-data</bdi>.</li>
+     <li>في Permissions أضف Contents واختر Read and write.</li>
+     <li>انسخ المفتاح والصقه هنا. لا ترسله لأحد.</li></ol>
+     <label>المفتاح<input id="f-token" type="password" autocomplete="off" dir="ltr"></label>`,
+    async () => {
+      const token = val('f-token');
+      if (!token) return fail('الصق المفتاح أولاً.');
+      try {
+        if (!(await db.connect(token))) return fail('المفتاح لا يفتح salaty-data. تأكد من اختيار المستودع وصلاحية Contents.');
+      } catch {
+        return fail('ما قدرنا نوصل لـ GitHub. تأكد من الإنترنت وحاول مرة ثانية.');
+      }
+      if (db.status === 'auth') return fail('المفتاح يقرأ فقط. غيّر صلاحية Contents إلى Read and write.');
+      toast('تم الربط');
+    },
+    { save: 'اربط' },
+  );
+}
+
+/* ---------- actions ---------- */
+
+const entry = (type, deltas, extra = {}) => ({ op: 'move', entry: { id: newId(), t: Date.now(), type, deltas, ...extra } });
+
+const actions = {
+  close: () => dlg.close(),
+  item: (d) => itemForm(undefined, d.kind),
+  open: (d) => openItem(d.id),
+  'edit-item': (d) => itemForm(d.id),
+  model: (d) => modelForm(d.id),
+  settings,
+  'del-item': (d) => {
+    const used = models().filter((m) => m.lines.some((l) => l.item === d.id));
+    if (used.length) return fail(`المادة مستخدمة في: ${used.map((m) => m.name).join('، ')}. عدّل الموديل أولاً.`);
+    const item = db.state.items[d.id];
+    db.commit({ op: 'delItem', id: d.id });
+    dlg.close();
+    toast('تم الحذف', () => db.commit({ op: 'item', item }));
+  },
+  'del-model': (d) => {
+    const model = db.state.models[d.id];
+    db.commit({ op: 'delModel', id: d.id });
+    dlg.close();
+    toast('تم الحذف', () => db.commit({ op: 'model', model }));
+  },
+  step: (d) => {
+    use.count = Math.max(1, (use.count || 0) + Number(d.by));
+    $('#u-count').value = use.count;
+    drawResult();
+  },
+  'line-add': (d, el) => changeLines(el.closest('.lines'), (l) => l.push({ item: '', qty: NaN })),
+  'line-del': (d, el) => changeLines(el.closest('.lines'), (l) => l.splice(Number(el.closest('.line').dataset.k), 1)),
+  'confirm-use': () => {
+    const { rows, ok } = preview(stock(db.state), use.lines, use.count);
+    if (!ok) return drawResult();
+    const op = entry('use', Object.fromEntries(rows.map((r) => [r.item, -r.use])), {
+      model: db.state.models[use.model].name,
+      count: use.count,
+    });
+    pick(use.model);
+    db.commit(op);
+    toast('تم الخصم من المخزون', () => db.commit({ op: 'undo', id: op.entry.id }));
+  },
+  undo: (d) => {
+    db.commit({ op: 'undo', id: d.id });
+    toast('تم التراجع');
+  },
+  'sync-now': async () => {
+    await db.sync();
+    settings();
+  },
+  disconnect: () => {
+    db.disconnect();
+    dlg.close();
+  },
+  'toast-undo': () => {
+    toastUndo?.();
+    toast('تم التراجع');
+  },
+};
+
+let toastUndo = null;
+let toastTimer;
+function toast(text, undo = null) {
+  toastUndo = undo;
+  $('#toast').innerHTML = esc(text) + (undo ? '<button data-act="toast-undo">تراجع</button>' : '');
+  $('#toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('#toast').classList.remove('on'), undo ? 7000 : 2500);
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (el) actions[el.dataset.act]?.(el.dataset, el);
+});
+
+dlg.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!submit) return;
+  const btn = $('.primary', dlg);
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const result = await submit();
+  btn.disabled = false;
+  if (result !== false) dlg.close();
+});
+
+view.addEventListener('input', (e) => {
+  if (e.target.id === 'u-count') {
+    const c = num(e.target.value);
+    use.count = Number.isInteger(c) ? c : 0;
+    drawResult();
+  } else if (e.target.id === 'u-model') {
+    pick(e.target.value);
+    render();
+  } else if (e.target.closest('[data-lines=use]')) {
+    use.lines = readLines($('[data-lines=use]'));
+    drawResult();
+  }
+});
+
+/* ---------- drawing ---------- */
+
+const STATUS = {
+  local: ['هذا الجهاز فقط', 'البيانات محفوظة على هذا الجهاز فقط.'],
+  saving: ['جاري الحفظ', 'جاري الحفظ على GitHub.'],
+  saved: ['محفوظ', 'كل شيء محفوظ على GitHub.'],
+  offline: ['بانتظار الإنترنت', 'التغييرات محفوظة هنا، وتُرسل عند رجوع الاتصال.'],
+  auth: ['المفتاح لا يعمل', 'المفتاح انتهى أو صلاحيته ناقصة. افصل الجهاز واربطه بمفتاح جديد.'],
+};
+const VIEWS = { stock: stockView, use: useView, models: modelsView, log: logView };
+
+function render() {
+  const tab = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'stock';
+  view.innerHTML = VIEWS[tab]();
+  drawResult();
+  for (const a of document.querySelectorAll('nav a'))
+    a.hash === `#${tab}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+}
+
+function drawStatus() {
+  $('#sync').textContent = STATUS[db.status][0];
+  $('#sync').dataset.s = db.status;
+}
+
+db.listen((changed, mine) => {
+  drawStatus();
+  if (!changed) return;
+  // Another device's change must not wipe what is being typed on the use screen.
+  if (!mine && view.contains(document.activeElement) && document.activeElement.matches('input, select')) drawResult();
+  else render();
+});
+addEventListener('hashchange', () => {
+  render();
+  scrollTo(0, 0);
+});
+
+render();
+drawStatus();
+db.sync();
+navigator.storage?.persist?.();
+navigator.serviceWorker?.register('sw.js');
