@@ -5,7 +5,7 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const view = $('#view');
 const dlg = $('#dlg');
 const KINDS = { fabric: 'الأقمشة', trim: 'الكلف' };
-const UNITS = ['متر', 'ياردة', 'حبة', 'لفة', 'كغم'];
+const UNITS = ['متر', 'ثوب', 'ياردة', 'حبة', 'لفة', 'كغم'];
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const color = (c) => (/^#[0-9a-f]{6}$/i.test(c) ? c : '#d9a5a0');
@@ -15,7 +15,9 @@ const items = () => Object.values(db.state.items).sort((a, b) => (a.kind === b.k
 const models = () => Object.values(db.state.models).sort(byName);
 const itemName = (id) => db.state.items[id]?.name ?? 'مادة محذوفة';
 const swatch = (i) => `<span class="swatch ${i?.kind === 'trim' ? 'lace' : ''}" style="--c:${color(i?.color)}"></span>`;
-const isLow = (i, qty) => qty <= 0 || qty <= (i.min || 0);
+// No log entry at all means nobody measured it yet, which is not the same as zero.
+const isLow = (i, qty) => qty !== undefined && qty <= (i.min || 0);
+const amount = (i, qty) => (qty === undefined ? '<small>غير مقاس</small>' : `${n(qty)} <small>${esc(i.unit)}</small>`);
 
 let use = { model: null, count: 1, lines: [] };
 let submit = null; // handler of the open dialog's form
@@ -30,7 +32,7 @@ function stockView() {
       <button class="primary" data-act="item" data-kind="fabric">أضف قماش</button>
       <button data-act="item" data-kind="trim">أضف كلفة</button></section>`;
   const totals = stock(db.state);
-  const low = all.filter((i) => isLow(i, totals[i.id] || 0));
+  const low = all.filter((i) => isLow(i, totals[i.id]));
   return (
     (low.length ? `<p class="alert">قارب على النفاد: ${low.map((i) => esc(i.name)).join('، ')}</p>` : '') +
     Object.entries(KINDS)
@@ -41,10 +43,10 @@ function stockView() {
           ${list.length ? '' : '<p class="muted">لا يوجد شيء هنا بعد.</p>'}
           <ul class="list">${list
             .map((i) => {
-              const q = totals[i.id] || 0;
+              const q = totals[i.id];
               return `<li><button class="row" data-act="open" data-id="${esc(i.id)}">${swatch(i)}
                 <span class="grow">${esc(i.name)}</span>
-                <span class="qty ${isLow(i, q) ? 'low' : ''}">${n(q)} <small>${esc(i.unit)}</small></span></button></li>`;
+                <span class="qty ${isLow(i, q) ? 'low' : ''}">${amount(i, q)}</span></button></li>`;
             })
             .join('')}</ul></section>`;
       })
@@ -206,7 +208,7 @@ function itemForm(id, kind) {
     `<label>الاسم واللون<input id="f-name" value="${esc(i.name)}" placeholder="${i.kind === 'fabric' ? 'ساتان زهري' : 'دانتيل أبيض عريض'}"></label>
      <div class="pair"><label>الوحدة<select id="f-unit">${UNITS.map((u) => `<option ${u === i.unit ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
      <label>لون العرض<input id="f-color" type="color" value="${color(i.color)}"></label></div>
-     <div class="pair">${id ? '' : '<label>الكمية الموجودة الآن<input id="f-qty" inputmode="decimal" placeholder="0"></label>'}
+     <div class="pair">${id ? '' : '<label>الكمية الموجودة الآن<input id="f-qty" inputmode="decimal" placeholder="اتركها فارغة إذا لم تُقَس"></label>'}
      <label>نبّهني لما يوصل إلى<input id="f-min" inputmode="decimal" value="${i.min || ''}" placeholder="0"></label></div>`,
     () => {
       const name = val('f-name');
@@ -217,7 +219,7 @@ function itemForm(id, kind) {
       if (Number.isNaN(min) || Number.isNaN(qty)) return fail('اكتب الكمية كرقم، مثل 12.5');
       const item = { id: id ?? newId(), kind: i.kind, name, unit: val('f-unit'), color: val('f-color'), min };
       const ops = [{ op: 'item', item }];
-      if (qty) ops.push(entry('in', { [item.id]: qty }));
+      if (!id && val('f-qty')) ops.push(entry('in', { [item.id]: qty }));
       db.commit(...ops);
       toast('تم الحفظ');
     },
@@ -228,10 +230,10 @@ function itemForm(id, kind) {
 function openItem(id) {
   const i = db.state.items[id];
   if (!i) return;
-  const now = stock(db.state)[id] || 0;
+  const now = stock(db.state)[id];
   open(
     `${esc(i.name)}`,
-    `<p>الموجود الآن: <b>${n(now)}</b> ${esc(i.unit)}</p>
+    `<p>الموجود الآن: <b>${amount(i, now)}</b></p>
      <fieldset><legend>ماذا تريد أن تسجّل؟</legend>
      <label class="radio"><input type="radio" name="mode" value="in" checked> اشتريت كمية جديدة</label>
      <label class="radio"><input type="radio" name="mode" value="count"> عدّيت المخزون وأريد تصحيحه</label></fieldset>
@@ -241,8 +243,9 @@ function openItem(id) {
       const mode = $('[name=mode]:checked', dlg).value;
       const qty = num(val('f-qty'));
       if (Number.isNaN(qty) || (mode === 'in' && !qty)) return fail('اكتب الكمية كرقم، مثل 12.5');
-      const delta = mode === 'in' ? qty : round(qty - (stock(db.state)[id] || 0));
-      if (delta) db.commit(entry(mode, { [id]: delta }));
+      const current = stock(db.state)[id];
+      const delta = mode === 'in' ? qty : round(qty - (current || 0));
+      if (delta || current === undefined) db.commit(entry(mode, { [id]: delta }));
       toast('تم تحديث الكمية');
     },
   );
