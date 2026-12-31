@@ -1,5 +1,5 @@
 import { newId, num, round, stock, preview, maxSets, rollOf } from './store.js';
-import { lock, unlock, newCode } from './access.js';
+import { openAccount, sealKey, readKey } from './access.js';
 import * as db from './sync.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -296,15 +296,13 @@ function settings() {
   open(
     'الإعدادات',
     `<p>${STATUS[db.status][1]}</p>
-     <label>اسمك<input id="f-name" value="${esc(db.userName())}"></label>
+     <p>الحساب: <b>${esc(db.userName())}</b></p>
      <label>طول الثوب بالمتر، لكل قماش ليس له طول خاص<input id="f-roll" inputmode="decimal" value="${db.state.roll || 100}"></label>
      <button type="button" data-act="sync-now">زامن الآن</button>
-     ${db.isOwner() ? '<button type="button" data-act="make-code">أنشئ كود دخول للعمال</button>' : ''}`,
+     ${db.isOwner() ? '<button type="button" data-act="owner-key">تجديد مفتاح GitHub</button>' : ''}`,
     () => {
       const roll = num(val('f-roll'));
-      if (!val('f-name')) return fail('اكتب اسمك.');
       if (!(roll > 0)) return fail('اكتب طول الثوب كرقم، مثل 100');
-      db.setName(val('f-name'));
       if (roll !== (db.state.roll || 100)) db.commit({ op: 'roll', value: roll });
       toast('تم الحفظ');
     },
@@ -312,31 +310,48 @@ function settings() {
   );
 }
 
-function ownerKey() {
+// The owner's one-time step: connect the shop's GitHub key and publish it, sealed for every account.
+function ownerKey(name) {
+  const page =
+    'https://github.com/settings/personal-access-tokens/new?name=Salaty&description=Salaty+inventory&target_name=abdbata&expires_in=366&contents=write';
   open(
-    'إعداد صاحب المحل',
-    `<p>تعمل هذا مرة واحدة. بعدها تنشئ كود، والعمال يدخلون به بدون حساب GitHub.</p>
-     <ol><li>افتح <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">صفحة المفاتيح في GitHub</a> واكتب أي اسم.</li>
-     <li>في Expiration اختر أطول مدة، لأن الدخول يتوقف عند انتهائها.</li>
+    'مفتاح GitHub',
+    `<p>خطوة واحدة لتشغيل كل الحسابات. تحتاج حساب GitHub الخاص بالمحل (<bdi>abdbata</bdi>).</p>
+     <ol><li>افتح <a href="${page}" target="_blank" rel="noopener">صفحة المفتاح</a>.</li>
      <li>في Repository access اختر Only select repositories ثم <bdi>salaty-data</bdi> فقط.</li>
-     <li>في Permissions أضف Contents واختر Read and write.</li>
+     <li>تأكد أن Contents مكتوب عليها Read and write. إذا لم تجدها، أضفها من Add permissions.</li>
      <li>اضغط Generate token، وانسخ المفتاح والصقه هنا. لا ترسله لأحد.</li></ol>
-     <label>اسمك<input id="f-name" value="${esc(db.userName())}"></label>
      <label>المفتاح<input id="f-token" type="password" autocomplete="off" dir="ltr"></label>`,
     async () => {
       const token = val('f-token');
-      if (!val('f-name')) return fail('اكتب اسمك.');
       if (!token) return fail('الصق المفتاح أولاً.');
       try {
+        const accounts = await getJson('accounts.json');
         if (!(await db.connect(token, true))) return fail('المفتاح لا يفتح salaty-data. تأكد من اختيار المستودع وصلاحية Contents.');
+        db.setName(name);
+        render();
+        publishKey(JSON.stringify(await sealKey(accounts, token)), !!(await getJson('key.json')));
+        return false; // the next step is already showing
       } catch {
-        return fail('ما قدرنا نوصل لـ GitHub. تأكد من الإنترنت وحاول مرة ثانية.');
+        return fail('ما قدرنا نتصل. تأكد من الإنترنت وحاول مرة ثانية.');
       }
-      db.setName(val('f-name'));
-      render();
-      toast('تم الربط. افتح الإعدادات لإنشاء كود العمال', null);
     },
-    { save: 'اربط' },
+    { save: 'التالي' },
+  );
+}
+
+function publishKey(file, exists) {
+  const repo = 'https://github.com/abdbata/salaty';
+  const link = exists ? `${repo}/edit/main/key.json` : `${repo}/new/main?filename=key.json&value=${encodeURIComponent(file)}`;
+  open(
+    'آخر خطوة',
+    `<p>المفتاح يعمل على هذا الجهاز. لتشغيل باقي الحسابات:</p>
+     <p>${exists ? 'انسخ الملف، افتح GitHub، والصقه مكان النص القديم' : 'افتح GitHub'}، ثم اضغط Commit changes وانتظر دقيقتين.</p>
+     <a class="btn" href="${esc(link)}" target="_blank" rel="noopener">افتح GitHub</a>
+     <button type="button" data-act="copy" data-from="c-file">انسخ الملف</button>
+     <p class="muted">الملف مقفل بأكواد الحسابات، فلا مشكلة أن يكون ظاهراً.</p>
+     <pre id="c-file" hidden>${esc(file)}</pre>`,
+    null,
   );
 }
 
@@ -397,8 +412,7 @@ const actions = {
     dlg.close();
     render();
   },
-  'owner-key': ownerKey,
-  'make-code': makeCode,
+  'owner-key': () => ownerKey(db.userName()),
   copy: async (d) => {
     await navigator.clipboard.writeText($(`#${d.from}`).textContent);
     toast('تم النسخ');
@@ -456,62 +470,51 @@ const STATUS = {
   saving: ['جاري الحفظ', 'جاري الحفظ على GitHub.'],
   saved: ['محفوظ ✓', 'كل شيء محفوظ على GitHub.'],
   offline: ['بانتظار الإنترنت', 'التغييرات محفوظة هنا، وتُرسل عند رجوع الاتصال.'],
-  auth: ['المفتاح لا يعمل', 'المفتاح انتهى أو صلاحيته ناقصة. سجّل خروج وادخل بالكود الجديد.'],
+  auth: ['المفتاح لا يعمل', 'المفتاح انتهى أو صلاحيته ناقصة. صاحبة المحل تجدّده من الإعدادات، ثم سجّل خروج وادخل بكودك.'],
 };
 
 /* ---------- signing in ---------- */
 
+// null when the file is not published yet.
+async function getJson(name) {
+  const res = await fetch(name, { cache: 'no-store' });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`${name} ${res.status}`);
+  return res.json();
+}
+
 function loginView() {
-  return `<form id="login" class="login" novalidate><h2>دخول العمال</h2>
-    <label>اسمك<input id="l-name" autocomplete="name" value="${esc(db.userName())}"></label>
-    <label>كود المحل<input id="l-code" autocomplete="off" autocapitalize="characters" spellcheck="false" dir="ltr" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
+  return `<form id="login" class="login" novalidate><h2>تسجيل الدخول</h2>
+    <label>كودك الشخصي<input id="l-code" autocomplete="off" autocapitalize="characters" spellcheck="false" dir="ltr" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
     <p class="error" role="alert"></p>
     <button class="primary wide">دخول</button>
-    <p class="muted">الكود عند صاحب المحل. تدخله مرة واحدة على كل جهاز.</p>
-    <button type="button" data-act="owner-key">أنا صاحب المحل</button></form>`;
+    <p class="muted">تدخله مرة واحدة على كل جهاز. لا تعطِ كودك لأحد، لأن اسمك يظهر على كل حركة.</p></form>`;
 }
 
 view.addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = $('.primary', view);
   const say = (text) => (($('.error', view).textContent = text), (btn.disabled = false));
-  const name = $('#l-name').value.trim();
   const code = $('#l-code').value;
-  if (!name) return say('اكتب اسمك.');
-  if (!code.trim()) return say('اكتب كود المحل.');
   if (btn.disabled) return;
+  if (!code.trim()) return say('اكتب كودك.');
   btn.disabled = true;
   try {
-    const res = await fetch('access.json', { cache: 'no-store' });
-    if (res.status === 404) return say('صاحب المحل لم يجهّز كود الدخول بعد.');
-    const token = await unlock(await res.json(), code);
-    if (!token) return say('الكود غير صحيح. تأكد منه وحاول مرة ثانية.');
-    db.setName(name);
-    if (!(await db.connect(token))) return say('الكود قديم. اطلب الكود الجديد من صاحب المحل.');
-    render();
+    const account = await openAccount(await getJson('accounts.json'), code);
+    if (!account) return say('الكود غير صحيح. تأكد منه وحاول مرة ثانية.');
+    const owner = account.role === 'owner';
+    const token = await readKey(account, await getJson('key.json'));
+    if (token && (await db.connect(token, owner))) {
+      db.setName(account.name);
+      return render();
+    }
+    if (!owner) return say('كودك صحيح، لكن النظام غير مفعّل الآن. خبّر صاحبة المحل.');
+    say('');
+    ownerKey(account.name);
   } catch {
     say('ما قدرنا نتصل. تأكد من الإنترنت وحاول مرة ثانية.');
   }
 });
-
-async function makeCode() {
-  const code = newCode();
-  const file = await lock(db.getToken(), code);
-  const exists = (await fetch('access.json', { cache: 'no-store' }).catch(() => null))?.ok;
-  const repo = 'https://github.com/abdbata/salaty';
-  const link = exists ? `${repo}/edit/main/access.json` : `${repo}/new/main?filename=access.json&value=${encodeURIComponent(file)}`;
-  open(
-    'كود دخول العمال',
-    `<p class="code" dir="ltr" id="c-code">${code}</p>
-     <button type="button" data-act="copy" data-from="c-code">انسخ الكود</button>
-     <p>احفظ الكود الآن، لأنه لا يظهر مرة ثانية. أرسله للعمال فقط.</p>
-     <p>الكود يشتغل بعد هذه الخطوة:</p>
-     ${exists ? `<p>انسخ ملف الدخول، وضعه مكان النص القديم في GitHub.</p><button type="button" data-act="copy" data-from="c-file">انسخ ملف الدخول</button>` : ''}
-     <pre id="c-file" hidden>${esc(file)}</pre>
-     <p><a href="${esc(link)}" target="_blank" rel="noopener">افتح GitHub</a> واضغط Commit changes، ثم انتظر دقيقتين.</p>`,
-    null,
-  );
-}
 
 const VIEWS = { stock: stockView, use: useView, models: modelsView, log: logView };
 

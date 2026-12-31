@@ -148,4 +148,3 @@ legend, .label { font-size: 14px; font-weight: 500; padding: 0; }
 /* signed out */
 .out nav, .out .sync { display: none; }
 .login { max-width: 420px; margin: 24px auto; display: grid; gap: 14px; }
-.code { font-size: 22px; font-weight: 700; text-align: center; background: var(--blush-soft); border-radius: 10px; padding: 14px 8px; user-select: all; }
