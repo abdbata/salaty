@@ -1,5 +1,6 @@
 import { newId, num, round, stock, preview, maxSets, rollOf } from './store.js';
 import { openAccount, sealKey, readKey } from './access.js';
+import { setSvg, DESIGNS } from './set.js';
 import * as db from './sync.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -72,9 +73,59 @@ const unitPick = (i) =>
 const inRolls = () => $('#f-in', dlg)?.value === 'roll';
 
 let use = { model: null, count: 1, lines: [] };
+let designTrim; // trim shown on the design screen; undefined = first one, null = none
 let submit = null; // handler of the open dialog's form
 
+/* ---------- drawings ---------- */
+
+const trimLook = (i) => i && { color: color(i.color), design: i.design };
+// The set these materials make: a second fabric is the skirt, a second trim the cuffs.
+function drawSet(ids, label) {
+  const list = ids.map((id) => db.state.items[id]).filter(Boolean);
+  const [fabric, skirt] = list.filter((i) => i.kind === 'fabric');
+  const [trim, cuff] = list.filter((i) => i.kind === 'trim');
+  if (!fabric) return '';
+  return setSvg({
+    fabric: color(fabric.color),
+    skirt: color((skirt ?? fabric).color),
+    trim: trimLook(trim) ?? null,
+    cuff: trimLook(cuff ?? trim) ?? null,
+    label: esc(label ?? `رسم طقم ${list.map((i) => i.name).join('، ')}`),
+  });
+}
+const lineIds = (lines) => lines.map((l) => l.item);
+
 /* ---------- screens ---------- */
+
+function designView() {
+  const fabrics = items().filter((i) => i.kind === 'fabric');
+  const trims = items().filter((i) => i.kind === 'trim');
+  if (!fabrics.length)
+    return `<section class="blank"><h2>أضف قماش أولاً</h2><p>هنا تشوف طقم الصلاة بكل ألوان الأقمشة عندك.</p>
+      <a class="btn primary" href="#stock">افتح المخزون</a></section>`;
+  if (designTrim === undefined || (designTrim && !db.state.items[designTrim])) designTrim = trims[0]?.id ?? null;
+  const totals = stock(db.state);
+  return `<section class="design"><h2>اختر الكلفة وشوفها على كل لون</h2>
+    <div class="picks" role="group" aria-label="الكلفة">${[...trims, null]
+      .map((t) => `<button data-act="pick-trim" data-id="${esc(t?.id)}" aria-pressed="${(t?.id ?? null) === designTrim}">${t ? `${swatch(t)}${esc(t.name)}` : 'بدون كلفة'}</button>`)
+      .join('')}</div>
+    <div class="sets">${fabrics
+      .map((f) => `<button data-act="open-set" data-id="${esc(f.id)}">${drawSet([f.id, designTrim])}<strong>${esc(f.name)}</strong>
+        <small class="muted">${totals[f.id] === undefined ? 'غير مقاس' : `${n(totals[f.id])} ${esc(f.unit)}`}</small></button>`)
+      .join('')}</div></section>`;
+}
+
+function openSet(id) {
+  const f = db.state.items[id];
+  const t = db.state.items[designTrim];
+  open(
+    `${esc(f.name)}${t ? `، كلفة ${esc(t.name)}` : ''}`,
+    `<div class="photo big">${drawSet([id, designTrim])}</div>
+     <p class="muted">الرسم تقريبي. اللون من «لون العرض» الخاص بالقماش.</p>
+     <button type="button" class="primary" data-act="set-model" data-id="${esc(id)}">أضفه كموديل</button>`,
+    null,
+  );
+}
 
 function stockView() {
   const all = items();
@@ -119,7 +170,7 @@ function modelsView() {
     <ul class="list">${list
       .map((m) => {
         const { max, limit } = maxSets(totals, m.lines);
-        return `<li><button class="row" data-act="model" data-id="${esc(m.id)}">
+        return `<li><button class="row" data-act="model" data-id="${esc(m.id)}"><span class="mini">${drawSet(lineIds(m.lines))}</span>
           <span class="grow">${esc(m.name)}<small class="muted block">${m.lines
             .map((l) => `${esc(itemName(l.item))} ${n(l.qty)}`)
             .join('، ')}</small></span>
@@ -165,7 +216,7 @@ function resultHtml() {
   if (!clean) return '<p class="alert">في مادة ناقصة أو كميتها غير صحيحة. صحّحها من «تغيير المواد».</p>';
   const { max } = maxSets(totals, use.lines);
   const short = rows.filter((r) => r.after < 0);
-  return `<ul class="cuts">${rows
+  return `<div class="preview">${drawSet(lineIds(use.lines))}</div><ul class="cuts">${rows
     .map((r) => {
       const i = db.state.items[r.item];
       const cut = r.before > 0 ? Math.min(100, (r.use / r.before) * 100) : 100;
@@ -265,6 +316,7 @@ function itemForm(id, kind) {
      <div class="pair"><label>الوحدة<select id="f-unit">${UNITS.map((u) => `<option ${u === i.unit ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
      <label>لون العرض<input id="f-color" type="color" value="${color(i.color)}"></label></div>
      ${i.kind === 'fabric' ? `<label>طول الثوب الواحد بالمتر<input id="f-roll" inputmode="decimal" value="${i.roll || ''}" placeholder="${db.state.roll || 100}"></label>` : ''}
+     ${i.kind === 'trim' ? `<label>شكل التطريز في الرسم<select id="f-design">${Object.entries(DESIGNS).map(([k, v]) => `<option value="${k}" ${k === (i.design ?? 'flower') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}
      <div class="pair">${id ? '' : '<label>الكمية الموجودة الآن<input id="f-qty" inputmode="decimal" placeholder="اتركها فارغة إذا لم تُقَس"></label>' + unitPick(i)}
      <label>نبّهني لما يوصل إلى<input id="f-min" inputmode="decimal" value="${i.min || ''}" placeholder="0"></label></div>`,
     async () => {
@@ -277,6 +329,7 @@ function itemForm(id, kind) {
       const roll = i.kind === 'fabric' && val('f-roll') ? num(val('f-roll')) : 0;
       if (Number.isNaN(roll)) return fail('اكتب طول الثوب كرقم، مثل 100');
       const item = { ...i, id: id ?? newId(), kind: i.kind, name, unit: val('f-unit'), color: val('f-color'), min, roll };
+      if (item.kind === 'trim') item.design = val('f-design');
       const file = $('#f-photo', dlg)?.files[0];
       if (file && !(item.photo = await savePhoto(file, item.id))) return false;
       const ops = [{ op: 'item', item }];
@@ -317,8 +370,8 @@ function openItem(id) {
   );
 }
 
-function modelForm(id) {
-  const m = db.state.models[id] ?? { name: '', lines: [{ item: '', qty: NaN }] };
+function modelForm(id, draft) {
+  const m = db.state.models[id] ?? draft ?? { name: '', lines: [{ item: '', qty: NaN }] };
   open(
     id ? 'تعديل الموديل' : 'موديل جديد',
     `<label>اسم الموديل<input id="f-name" value="${esc(m.name)}" placeholder="طقم ساتان مع دانتيل"></label>
@@ -415,6 +468,18 @@ const actions = {
   'edit-item': (d) => itemForm(d.id),
   model: (d) => modelForm(d.id),
   settings,
+  'pick-trim': (d) => {
+    designTrim = d.id || null;
+    render();
+  },
+  'open-set': (d) => openSet(d.id),
+  'set-model': (d) => {
+    const t = db.state.items[designTrim];
+    modelForm(undefined, {
+      name: `طقم ${itemName(d.id)}${t ? ` كلفة ${t.name}` : ''}`,
+      lines: [d.id, t?.id].filter(Boolean).map((item) => ({ item, qty: NaN })),
+    });
+  },
   'del-item': (d) => {
     const used = models().filter((m) => m.lines.some((l) => l.item === d.id));
     if (used.length) return fail(`المادة مستخدمة في: ${used.map((m) => m.name).join('، ')}. عدّل الموديل أولاً.`);
@@ -589,7 +654,7 @@ view.addEventListener('submit', async (e) => {
   }
 });
 
-const VIEWS = { stock: stockView, use: useView, models: modelsView, log: logView };
+const VIEWS = { stock: stockView, use: useView, design: designView, models: modelsView, log: logView };
 
 function render() {
   document.body.classList.toggle('out', !db.hasToken());

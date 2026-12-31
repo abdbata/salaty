@@ -166,3 +166,21 @@ legend, .label { font-size: 14px; font-weight: 500; padding: 0; }
   background: #fff; border-radius: 50%; box-shadow: 0 0 0 1px var(--line);
   fill: none; stroke: var(--teal); stroke-width: 2; stroke-linejoin: round;
 }
+
+/* drawings */
+nav a { flex: 1 1 auto; padding: 0 4px; }
+@media (max-width: 400px) { nav a { font-size: 13px; } }
+.set { display: block; width: 100%; height: auto; }
+.picks { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 20px; }
+.picks button { gap: 8px; }
+.picks .swatch { width: 28px; height: 28px; }
+.picks [aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.sets { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px 12px; }
+.sets button { display: grid; justify-items: center; align-content: start; border: 0; padding: 0; line-height: 1.4; }
+.sets button:hover { background: none; }
+.sets .set { background: var(--blush-soft); border-radius: 12px; padding: 10px 0; margin-bottom: 8px; }
+.preview { display: grid; justify-items: center; margin-top: 20px; background: var(--blush-soft); border-radius: 12px; padding: 12px; }
+.preview:empty { display: none; }
+.preview .set { width: 170px; }
+.big .set { width: auto; height: 52dvh; max-width: 100%; margin: 10px 0; }
+.mini { flex: none; width: 48px; }

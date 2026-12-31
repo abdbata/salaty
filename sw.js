@@ -1,6 +1,6 @@
 // Network first, so updates show up straight away; the saved copy is only for being offline.
 const CACHE = 'salaty';
-const FILES = ['./', 'app.js', 'store.js', 'sync.js', 'access.js', 'style.css', 'icon.svg', 'manifest.webmanifest'];
+const FILES = ['./', 'app.js', 'store.js', 'sync.js', 'access.js', 'set.js', 'style.css', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   self.skipWaiting();
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
