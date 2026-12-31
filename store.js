@@ -29,7 +29,8 @@ export function apply(state, op) {
   else if (op.op === 'delModel') delete state.models[op.id];
   else if (op.op === 'move') {
     if (!state.log.some((e) => e.id === op.entry.id)) state.log.push({ ...op.entry });
-  } else if (op.op === 'undo') {
+  } else if (op.op === 'roll') state.roll = op.value;
+  else if (op.op === 'undo') {
     const entry = state.log.find((e) => e.id === op.id);
     if (entry) entry.undone = true;
   }
@@ -38,11 +39,19 @@ export function apply(state, op) {
 
 export const replay = (state, ops) => ops.reduce(apply, structuredClone(state));
 
+// Length of one roll (ثوب) in metres: the fabric's own, else the shop default.
+export const rollOf = (state, id) => state.items[id]?.roll || state.roll || 100;
+
+// deltas: metres (or the item's unit) in or out. rolls: whole rolls bought, so editing a
+// roll's length later corrects them. set: a hand count, which replaces everything before it.
 export function stock(state) {
   const totals = {};
-  for (const e of state.log) {
+  const add = (id, d) => (totals[id] = round((totals[id] || 0) + d));
+  for (const e of state.log.slice().sort((a, b) => a.t - b.t)) {
     if (e.undone) continue;
-    for (const [id, d] of Object.entries(e.deltas)) totals[id] = round((totals[id] || 0) + d);
+    for (const [id, q] of Object.entries(e.set || {})) totals[id] = q;
+    for (const [id, d] of Object.entries(e.deltas)) add(id, d);
+    for (const [id, r] of Object.entries(e.rolls || {})) add(id, r * rollOf(state, id));
   }
   return totals;
 }

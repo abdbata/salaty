@@ -4,7 +4,7 @@ import { empty, replay, apply } from './store.js';
 const REPO = 'abdbata/salaty-data';
 const FILE = 'inventory.json';
 const API = `https://api.github.com/repos/${REPO}`;
-const KEYS = { base: 'salaty.base', pending: 'salaty.pending', token: 'salaty.token' };
+const KEYS = { base: 'salaty.base', pending: 'salaty.pending', token: 'salaty.token', name: 'salaty.name', owner: 'salaty.owner' };
 
 const load = (key, fallback) => {
   try {
@@ -22,6 +22,10 @@ let onChange = () => {};
 export let state = replay(base, pending);
 export let status = 'local'; // local | saving | saved | offline | auth
 export const hasToken = () => !!localStorage.getItem(KEYS.token);
+export const getToken = () => localStorage.getItem(KEYS.token);
+export const userName = () => localStorage.getItem(KEYS.name) || '';
+export const setName = (name) => localStorage.setItem(KEYS.name, name);
+export const isOwner = () => !!localStorage.getItem(KEYS.owner);
 export const pendingCount = () => pending.length;
 export const listen = (fn) => (onChange = fn);
 
@@ -136,16 +140,20 @@ export function sync() {
   return running;
 }
 
-export async function connect(token) {
+export async function connect(token, owner = false) {
   const res = await request(API, token);
   if (!res.ok) return false;
   localStorage.setItem(KEYS.token, token);
+  if (owner) localStorage.setItem(KEYS.owner, '1');
   await sync();
   return true;
 }
 
 export function disconnect() {
-  localStorage.removeItem(KEYS.token);
+  // Unsent changes stay, so signing in again still sends them.
+  for (const k of [KEYS.token, KEYS.owner, KEYS.base]) localStorage.removeItem(k);
+  reload();
+  state = replay(base, pending);
   setStatus('local');
 }
 

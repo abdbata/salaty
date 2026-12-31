@@ -46,3 +46,24 @@ test('reads Arabic digits and rejects nonsense', () => {
   assert.equal(num('2,5'), 2.5);
   for (const bad of ['', '-1', 'abc', '1.2.3']) assert.ok(Number.isNaN(num(bad)));
 });
+
+test('a roll is 100 m until its length is edited; metres already cut stay cut', () => {
+  const ops = [
+    { op: 'item', item: { id: 'pink' } },
+    { op: 'move', entry: { id: 'r', t: 1, type: 'in', deltas: {}, rolls: { pink: 4 } } },
+    { op: 'move', entry: { id: 'c', t: 2, type: 'use', deltas: { pink: -3.5 } } },
+  ];
+  assert.equal(stock(replay(empty(), ops)).pink, 396.5);
+  assert.equal(stock(replay(empty(), [...ops, { op: 'roll', value: 90 }])).pink, 356.5);
+  assert.equal(stock(replay(empty(), [...ops, { op: 'item', item: { id: 'pink', roll: 50 } }])).pink, 196.5);
+});
+
+test('a hand count replaces what came before it, and undo brings it back', () => {
+  const ops = [
+    { op: 'move', entry: { id: 'r', t: 1, type: 'in', deltas: {}, rolls: { pink: 1 } } },
+    { op: 'move', entry: { id: 'u', t: 3, type: 'use', deltas: { pink: -5 } } },
+    { op: 'move', entry: { id: 'c', t: 2, type: 'count', deltas: {}, set: { pink: 60 } } },
+  ];
+  assert.equal(stock(replay(empty(), ops)).pink, 55);
+  assert.equal(stock(replay(empty(), [...ops, { op: 'undo', id: 'c' }])).pink, 95);
+});
