@@ -159,3 +159,10 @@ legend, .label { font-size: 14px; font-weight: 500; padding: 0; }
 .file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; margin: 0; }
 .file:focus-within { outline: 3px solid var(--teal); outline-offset: 2px; }
 .file.busy { pointer-events: none; color: var(--muted); }
+.thumb { position: relative; flex: none; }
+.thumb .swatch { display: block; }
+.cam {
+  position: absolute; inset-block-end: -6px; inset-inline-end: -6px; width: 22px; height: 22px; padding: 3px;
+  background: #fff; border-radius: 50%; box-shadow: 0 0 0 1px var(--line);
+  fill: none; stroke: var(--teal); stroke-width: 2; stroke-linejoin: round;
+}

@@ -18,6 +18,8 @@ const itemName = (id) => db.state.items[id]?.name ?? 'مادة محذوفة';
 const photo = (i, alt = '') => (i.photo ? `<img data-photo="${esc(i.photo)}" alt="${esc(alt)}" hidden>` : '');
 const swatch = (i) =>
   `<span class="swatch ${i.kind === 'trim' && !i.photo ? 'lace' : ''}" style="--c:${color(i.color)}">${photo(i)}</span>`;
+const CAMERA =
+  '<svg class="cam" viewBox="0 0 24 24" role="img" aria-label="بدون صورة"><path d="M9 5l-1.5 2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2.5L15 5z"/><circle cx="12" cy="13" r="3.2"/></svg>';
 function loadPhotos(root) {
   for (const img of root.querySelectorAll('img[data-photo]'))
     db.photoUrl(img.dataset.photo).then((url) => {
@@ -94,7 +96,7 @@ function stockView() {
           <ul class="list">${list
             .map((i) => {
               const q = totals[i.id];
-              return `<li><button class="row" data-act="open" data-id="${esc(i.id)}">${swatch(i)}
+              return `<li><button class="row" data-act="open" data-id="${esc(i.id)}"><span class="thumb">${swatch(i)}${i.photo ? '' : CAMERA}</span>
                 <span class="grow">${esc(i.name)}</span>
                 <span class="qty ${isLow(i, q) ? 'low' : ''}">${amount(i, q)}</span></button></li>`;
             })
@@ -620,5 +622,21 @@ addEventListener('hashchange', () => {
 render();
 drawStatus();
 db.sync();
+
+// Pages stay open for days on phones, so pick up a new version of the site by itself,
+// but never while someone is in the middle of something.
+let version;
+async function checkVersion() {
+  if (document.hidden) return;
+  const res = await fetch('app.js', { cache: 'no-cache' }).catch(() => null);
+  const now = res?.ok && res.headers.get('last-modified');
+  if (!now) return;
+  version ??= now;
+  const busy = dlg.open || location.hash === '#use' || document.activeElement?.matches('input, select');
+  if (now !== version && !busy) location.reload();
+}
+checkVersion();
+setInterval(checkVersion, 60000);
+document.addEventListener('visibilitychange', checkVersion);
 navigator.storage?.persist?.();
 navigator.serviceWorker?.register('sw.js');
