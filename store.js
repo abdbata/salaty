@@ -24,7 +24,9 @@ export function num(text) {
 // Every op is safe to apply twice (a save can succeed while its reply is lost).
 export function apply(state, op) {
   if (op.op === 'item') state.items[op.item.id] = op.item;
-  else if (op.op === 'model') state.models[op.model.id] = op.model;
+  else if (op.op === 'photo') {
+    if (state.items[op.id]) state.items[op.id].photo = op.photo;
+  } else if (op.op === 'model') state.models[op.model.id] = op.model;
   else if (op.op === 'delItem') delete state.items[op.id];
   else if (op.op === 'delModel') delete state.models[op.id];
   else if (op.op === 'move') {

@@ -15,7 +15,46 @@ const byName = (a, b) => a.name.localeCompare(b.name, 'ar');
 const items = () => Object.values(db.state.items).sort((a, b) => (a.kind === b.kind ? byName(a, b) : a.kind === 'fabric' ? -1 : 1));
 const models = () => Object.values(db.state.models).sort(byName);
 const itemName = (id) => db.state.items[id]?.name ?? 'مادة محذوفة';
-const swatch = (i) => `<span class="swatch ${i?.kind === 'trim' ? 'lace' : ''}" style="--c:${color(i?.color)}"></span>`;
+const photo = (i, alt = '') => (i.photo ? `<img data-photo="${esc(i.photo)}" alt="${esc(alt)}" hidden>` : '');
+const swatch = (i) =>
+  `<span class="swatch ${i.kind === 'trim' && !i.photo ? 'lace' : ''}" style="--c:${color(i.color)}">${photo(i)}</span>`;
+function loadPhotos(root) {
+  for (const img of root.querySelectorAll('img[data-photo]'))
+    db.photoUrl(img.dataset.photo).then((url) => {
+      if (!url) return;
+      img.src = url;
+      img.hidden = false;
+    });
+}
+// Phone photos are several MB; 1000 px is plenty here and loads fast.
+async function shrink(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k);
+  c.height = Math.round(bmp.height * k);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error('blob'))), 'image/jpeg', 0.8));
+}
+// Returns the saved photo's path, or null after showing what went wrong.
+async function savePhoto(file, id) {
+  let blob;
+  try {
+    blob = await shrink(file);
+  } catch {
+    fail('ما قدرنا نفتح هذه الصورة. جرّب صورة JPG أو صوّرها من جديد.');
+    return null;
+  }
+  try {
+    return await db.uploadPhoto(blob, `${id}-${newId()}`);
+  } catch {
+    fail('ما قدرنا نرفع الصورة. تأكد من الإنترنت وحاول مرة ثانية.');
+    return null;
+  }
+}
 // No log entry at all means nobody measured it yet, which is not the same as zero.
 const isLow = (i, qty) => qty !== undefined && qty <= (i.min || 0);
 const hasRolls = (i) => i.kind === 'fabric' && i.unit === 'متر';
@@ -207,6 +246,7 @@ function open(title, body, onSubmit, { save = 'حفظ', danger = '' } = {}) {
     <div class="actions">${onSubmit ? `<button class="primary" value="save">${save}</button>` : ''}
     <button type="button" data-act="close">إغلاق</button>${danger}</div></form>`;
   submit = onSubmit;
+  loadPhotos(dlg);
   if (!dlg.open) dlg.showModal();
 }
 
@@ -219,12 +259,13 @@ function itemForm(id, kind) {
   open(
     id ? `تعديل ${esc(i.name)}` : `${what} جديد${i.kind === 'trim' ? 'ة' : ''}`,
     `<label>الاسم واللون<input id="f-name" value="${esc(i.name)}" placeholder="${i.kind === 'fabric' ? 'ساتان زهري' : 'دانتيل أبيض عريض'}"></label>
+     ${id ? '' : '<label>الصورة<input id="f-photo" type="file" accept="image/*"></label>'}
      <div class="pair"><label>الوحدة<select id="f-unit">${UNITS.map((u) => `<option ${u === i.unit ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
      <label>لون العرض<input id="f-color" type="color" value="${color(i.color)}"></label></div>
      ${i.kind === 'fabric' ? `<label>طول الثوب الواحد بالمتر<input id="f-roll" inputmode="decimal" value="${i.roll || ''}" placeholder="${db.state.roll || 100}"></label>` : ''}
      <div class="pair">${id ? '' : '<label>الكمية الموجودة الآن<input id="f-qty" inputmode="decimal" placeholder="اتركها فارغة إذا لم تُقَس"></label>' + unitPick(i)}
      <label>نبّهني لما يوصل إلى<input id="f-min" inputmode="decimal" value="${i.min || ''}" placeholder="0"></label></div>`,
-    () => {
+    async () => {
       const name = val('f-name');
       const min = num(val('f-min') || 0);
       const qty = id ? 0 : num(val('f-qty') || 0);
@@ -233,7 +274,9 @@ function itemForm(id, kind) {
       if (Number.isNaN(min) || Number.isNaN(qty)) return fail('اكتب الكمية كرقم، مثل 12.5');
       const roll = i.kind === 'fabric' && val('f-roll') ? num(val('f-roll')) : 0;
       if (Number.isNaN(roll)) return fail('اكتب طول الثوب كرقم، مثل 100');
-      const item = { id: id ?? newId(), kind: i.kind, name, unit: val('f-unit'), color: val('f-color'), min, roll };
+      const item = { ...i, id: id ?? newId(), kind: i.kind, name, unit: val('f-unit'), color: val('f-color'), min, roll };
+      const file = $('#f-photo', dlg)?.files[0];
+      if (file && !(item.photo = await savePhoto(file, item.id))) return false;
       const ops = [{ op: 'item', item }];
       if (!id && val('f-qty')) ops.push(received(item.id, qty, inRolls() && hasRolls(item)));
       db.commit(...ops);
@@ -249,7 +292,10 @@ function openItem(id) {
   const now = stock(db.state)[id];
   open(
     `${esc(i.name)}`,
-    `<p>الموجود الآن: <b>${amount(i, now)}</b></p>
+    `${i.photo ? `<div class="photo">${photo(i, i.name)}</div>` : ''}
+     <div class="actions"><label class="btn file">${i.photo ? 'غيّر الصورة' : 'أضف صورة'}<input type="file" accept="image/*" data-photo-for="${esc(id)}"></label>
+     ${i.photo ? `<button type="button" class="danger" data-act="del-photo" data-id="${esc(id)}">حذف الصورة</button>` : ''}</div>
+     <p>الموجود الآن: <b>${amount(i, now)}</b></p>
      <fieldset><legend>ماذا تريد أن تسجّل؟</legend>
      <label class="radio"><input type="radio" name="mode" value="in" checked> اشتريت كمية جديدة</label>
      <label class="radio"><input type="radio" name="mode" value="count"> عدّيت المخزون وأريد تصحيحه</label></fieldset>
@@ -375,6 +421,12 @@ const actions = {
     dlg.close();
     toast('تم الحذف', () => db.commit({ op: 'item', item }));
   },
+  'del-photo': (d) => {
+    const old = db.state.items[d.id].photo;
+    db.commit({ op: 'photo', id: d.id, photo: null });
+    dlg.close();
+    toast('تم حذف الصورة', () => db.commit({ op: 'photo', id: d.id, photo: old }));
+  },
   'del-model': (d) => {
     const model = db.state.models[d.id];
     db.commit({ op: 'delModel', id: d.id });
@@ -436,6 +488,25 @@ function toast(text, undo = null) {
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (el) actions[el.dataset.act]?.(el.dataset, el);
+});
+
+dlg.addEventListener('change', async (e) => {
+  const id = e.target.dataset.photoFor;
+  const file = e.target.files?.[0];
+  if (!id || !file) return;
+  const label = e.target.parentElement;
+  label.classList.add('busy');
+  label.firstChild.textContent = 'جاري رفع الصورة';
+  const path = await savePhoto(file, id);
+  if (path) {
+    db.commit({ op: 'photo', id, photo: path });
+    toast('تم حفظ الصورة');
+  } else {
+    label.classList.remove('busy');
+    label.firstChild.textContent = 'جرّب مرة ثانية';
+    e.target.value = '';
+  }
+  if (path && label.isConnected) openItem(id);
 });
 
 dlg.addEventListener('submit', async (e) => {
@@ -523,6 +594,7 @@ function render() {
   if (!db.hasToken()) return void (view.innerHTML = loginView());
   const tab = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'stock';
   view.innerHTML = VIEWS[tab]();
+  loadPhotos(view);
   drawResult();
   for (const a of document.querySelectorAll('nav a'))
     a.hash === `#${tab}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');

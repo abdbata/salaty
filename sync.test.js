@@ -116,3 +116,25 @@ test('two phones share one stock', async () => {
   assert.equal(a.pendingCount(), 1);
   writable = true;
 });
+
+test('photo: retried after a collision, linked to the item, kept when the item is edited', async () => {
+  const realFetch = globalThis.fetch;
+  let tries = 0;
+  let saved;
+  globalThis.fetch = async (url, init) => {
+    if (!url.includes('/photos/')) return realFetch(url, init);
+    if (++tries === 1) return { ok: false, status: 409 };
+    saved = { url, body: JSON.parse(init.body) };
+    return { ok: true, status: 201 };
+  };
+  const p = await phone('p');
+  await on('p', () => p.connect('good'));
+  const path = await on('p', () => p.uploadPhoto(new Blob([new Uint8Array([255, 216, 1])]), 'satin-x1'));
+  assert.equal(path, 'photos/satin-x1.jpg');
+  assert.ok(saved.url.endsWith('/salaty-data/contents/photos/satin-x1.jpg'));
+  assert.equal(saved.body.content, '/9gB');
+  on('p', () => p.commit({ op: 'photo', id: 'satin', photo: path }));
+  assert.equal(p.state.items.satin.photo, path);
+  assert.equal(await p.photoUrl('../key.json'), null);
+  globalThis.fetch = realFetch;
+});

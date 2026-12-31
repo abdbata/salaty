@@ -50,12 +50,12 @@ export function commit(...ops) {
   sync();
 }
 
-const request = (url, token, init = {}) =>
+const request = (url, token, init = {}, accept = 'application/vnd.github+json') =>
   fetch(url, {
     cache: 'no-store',
     ...init,
     headers: {
-      Accept: 'application/vnd.github+json',
+      Accept: accept,
       Authorization: `Bearer ${token}`,
       'X-GitHub-Api-Version': '2022-11-28',
     },
@@ -140,6 +140,56 @@ export function sync() {
   return running;
 }
 
+/* Photos are separate files in the same private repo. A new photo always gets a new name,
+   so a copy kept on the device never goes stale. */
+const PHOTO = /^photos\/[\w-]+\.jpg$/;
+const PHOTO_CACHE = 'salaty-photos';
+const photoUrls = new Map();
+
+export async function uploadPhoto(blob, name) {
+  const token = getToken();
+  const path = `photos/${name}.jpg`;
+  let bin = '';
+  for (const b of new Uint8Array(await blob.arrayBuffer())) bin += String.fromCharCode(b);
+  const body = JSON.stringify({ message: 'Add photo', content: btoa(bin) });
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const res = await request(`${API}/contents/${path}`, token, { method: 'PUT', body });
+    if (res.ok) {
+      photoUrls.set(path, Promise.resolve(URL.createObjectURL(blob)));
+      return path;
+    }
+    if (res.status !== 409) throw new Error(`PHOTO ${res.status}`);
+    await new Promise((r) => setTimeout(r, 300 + Math.random() * 700)); // someone saved at the same moment
+  }
+  throw new Error('busy');
+}
+
+async function fetchPhoto(path) {
+  const url = `${API}/contents/${path}`;
+  const cache = await globalThis.caches?.open(PHOTO_CACHE);
+  let res = await cache?.match(url);
+  if (!res) {
+    res = await request(url, getToken(), {}, 'application/vnd.github.raw+json');
+    if (!res.ok) throw new Error(`PHOTO ${res.status}`);
+    await cache?.put(url, res.clone());
+  }
+  return URL.createObjectURL(new Blob([await res.arrayBuffer()], { type: 'image/jpeg' }));
+}
+
+// Resolves to an address for <img>, or null when it cannot be loaded now.
+export function photoUrl(path) {
+  if (!PHOTO.test(path)) return Promise.resolve(null);
+  if (!photoUrls.has(path))
+    photoUrls.set(
+      path,
+      fetchPhoto(path).catch(() => {
+        photoUrls.delete(path);
+        return null;
+      }),
+    );
+  return photoUrls.get(path);
+}
+
 export async function connect(token, owner = false) {
   const res = await request(API, token);
   if (!res.ok) return false;
@@ -152,6 +202,8 @@ export async function connect(token, owner = false) {
 export function disconnect() {
   // Unsent changes stay, so signing in again still sends them.
   for (const k of [KEYS.token, KEYS.owner, KEYS.base]) localStorage.removeItem(k);
+  globalThis.caches?.delete(PHOTO_CACHE);
+  photoUrls.clear();
   reload();
   state = replay(base, pending);
   setStatus('local');
